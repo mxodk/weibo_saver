@@ -149,8 +149,7 @@ class DownloadCoordinator private constructor(private val context: Context) {
                                     update("传输中")
                                     val isLive = media.kind == MediaKind.LIVE_PHOTO && media.id !in pending.source.stillOnlyIds
                                     val asset = if (isLive) {
-                                        if (pending.source.folder.treeUri != null)
-                                            throw ProbeFailure("LIVE_FOLDER", "实况照片请保存到默认相册，或在预览中单独保存静态图片")
+                                        // 实况先封装为一个 JPEG，发布位置交给批次快照决定。
                                         LivePhotoSave.prepare(media, probe, currentToken) { status, bytes -> update(status, bytes) }
                                     } else {
                                         val evidence = probe.fetch(media, currentToken) { bytes -> update("传输中", bytes) }
@@ -166,6 +165,13 @@ class DownloadCoordinator private constructor(private val context: Context) {
                                             else->update("写入中")
                                         }},{},AlbumDirectory.DEFAULT,pending.source.folder.treeUri)
                                     update("成功",uri=receipt.uri,detail=detail)
+                                    val recordId = pending.source.historyId
+                                    if (recordId != null) {
+                                        // 回执已经确认文件发布，历史只记录本地文件，不保存网络候选地址。
+                                        HistoryStore.get(context).recordMedia(recordId, media.id,
+                                            HistoryMedia(receipt.uri, receipt.relativePath, pending.source.folder.treeUri,
+                                                isVideo=media.kind == MediaKind.VIDEO))
+                                    }
                                 } catch(cancelled: CancellationException) {
                                     if(state.value.items[index].status!="成功") update("取消")
                                     throw cancelled

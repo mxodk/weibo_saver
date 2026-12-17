@@ -8,6 +8,8 @@ import com.mxodk.weibosaver.download.RetryPolicy
 import android.os.Build
 import android.net.Uri
 import com.mxodk.weibosaver.storage.FolderAccess
+import com.mxodk.weibosaver.storage.HistoryEntry
+import com.mxodk.weibosaver.storage.HistoryStore
 import coil3.ImageLoader
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
@@ -30,7 +32,31 @@ class ProbeViewModel(application: Application): AndroidViewModel(application) {
     private val http = SafeHttpClient()
     private val repository = PostRepository(WeiboGateway(http))
     private val resolver = LinkResolver(ShortLinkGateway(http::shortLocation))
-    private val controller = ParseController(viewModelScope) { input,token -> repository.fetch(resolver.resolve(input,token),token) }
+    val history = HistoryStore.get(application)
+    private val historyRefresh = MutableStateFlow(0L)
+    private val selectedHistoryId = MutableStateFlow<String?>(null)
+    // 在解析页也订阅历史更新，切换标签时直接使用最近一次查询结果。
+    val historyEntries: StateFlow<Result<List<HistoryEntry>>?> = history.revision
+        .combine(historyRefresh) { _, _ -> Unit }
+        .map { readHistory { history.list() } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    val historyDetail = combine(selectedHistoryId, history.revision, historyRefresh) { id, _, _ -> id }
+        .map { id -> id?.let { it to readHistory { history.entry(it) } } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    fun selectHistoryEntry(id: String?) { selectedHistoryId.value = id }
+    fun refreshHistory() { historyRefresh.update { it + 1 } }
+
+    private suspend fun <T> readHistory(query: suspend () -> T): Result<T> = try {
+        Result.success(query())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Result.failure(error)
+    }
+    private val controller = ParseController(viewModelScope, recordSuccess=history::record) { input,token ->
+        repository.fetch(resolver.resolve(input,token),token)
+    }
     private val mutableReader = MutableStateFlow(ReaderState())
     val reader = mutableReader.asStateFlow()
     private val mutableNotificationEntry=MutableStateFlow(NotificationEntryState())
@@ -39,13 +65,6 @@ class ProbeViewModel(application: Application): AndroidViewModel(application) {
     fun notificationOpened(action: String?,batchId: String?) {mutableNotificationEntry.update {it.receive(action,batchId)}}
     fun consumeNotification(sequence: Long) {mutableNotificationEntry.update {it.consume(sequence)}}
     private val preferences = application.getSharedPreferences("appearance",0)
-    // 首次预览提示独立保存，不改变媒体选择和下载状态。
-    private val mutablePreviewHint=MutableStateFlow(!preferences.getBoolean("preview_swipe_hint_seen",false))
-    val previewSwipeHint=mutablePreviewHint.asStateFlow()
-    fun dismissPreviewHint() {
-        mutablePreviewHint.value=false
-        preferences.edit().putBoolean("preview_swipe_hint_seen",true).apply()
-    }
     private val mutableAppearance = MutableStateFlow(Appearance.entries.firstOrNull { it.name == preferences.getString("mode",null) } ?: Appearance.SYSTEM)
     val appearance = mutableAppearance.asStateFlow()
     private val mutableAlbum = MutableStateFlow(runCatching {
@@ -126,8 +145,13 @@ class ProbeViewModel(application: Application): AndroidViewModel(application) {
         mutableFolder.value=SaveFolder();mutableFolderError.value=null
         viewModelScope.launch(Dispatchers.IO) {folderMutex.withLock {runCatching {releaseUnusedFolders()}}}
     }
-    private fun releaseUnusedFolders() {
-        FolderAccess.releaseUnused(getApplication(),retainedFolderUris(folder.value,downloads.value.snapshot)+coordinator.retainedFolderUris())
+    private suspend fun releaseUnusedFolders() {
+        val historyRead = history.folderUris()
+        FolderAccess.releaseUnused(getApplication(),retainedFolderUris(folder.value,downloads.value.snapshot)+coordinator.retainedFolderUris(),historyRead)
+    }
+    suspend fun deleteHistory(id: String?) {
+        history.delete(id)
+        withContext(Dispatchers.IO) { folderMutex.withLock { runCatching { releaseUnusedFolders() } } }
     }
     fun selectAll() { mutableReader.update { it.selectAll() } }
     fun clearSelection() { mutableReader.update { it.copy(selected=emptySet()) } }
@@ -147,7 +171,7 @@ class ProbeViewModel(application: Application): AndroidViewModel(application) {
                 it.id == stillOnlyId && it.kind == MediaKind.LIVE_PHOTO && it.candidate != null
             } ?: throw ProbeFailure("INPUT", "没有可保存的静态图片")
             SaveSnapshot(current.parse.requestId, requireNotNull(current.parse.post).id, SaveChoice.SELECTED,
-                listOf(media), stillOnlyIds = setOf(media.id))
+                listOf(media), stillOnlyIds = setOf(media.id), historyId = current.parse.historyId)
         }
         startSaving(snapshot.copy(albumDirectory=AlbumDirectory.DEFAULT,folder=folder.value),false)
     }

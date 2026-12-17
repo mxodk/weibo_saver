@@ -35,7 +35,7 @@ interface PendingStore {
     fun publishedUri(entry: JournalEntry): String = requireNotNull(entry.uri)
     fun recover(entry: JournalEntry): Recovery
 }
-data class SaveReceipt(val uri: String, val note: String = "已发布并确认")
+data class SaveReceipt(val uri: String, val relativePath: String, val note: String = "已发布并确认")
 
 class PublishTransaction(private val journal: WriteJournal, private val store: PendingStore) {
     fun recover(): List<String> = journal.entries().map { entry ->
@@ -76,8 +76,8 @@ class PublishTransaction(private val journal: WriteJournal, private val store: P
             val published=store.publishedUri(entry)
             stage("已发布并确认：$published")
             if (fault == FaultPoint.AFTER_PUBLISH) checkpoint(fault)
-            return try { journal.remove(entry.key); SaveReceipt(published) }
-                catch (_: Exception) { SaveReceipt(published, "发布成功，清理记录留待下次核对") }
+            return try { journal.remove(entry.key); SaveReceipt(published, entry.path) }
+                catch (_: Exception) { SaveReceipt(published, entry.path, "发布成功，清理记录留待下次核对") }
         } catch (error: Exception) {
             // 已检测到插入前名称冲突时不认领或清理已有文件。
             if(entry.uri==null && error is ProbeFailure && error.category=="CONFLICT") {
@@ -85,7 +85,7 @@ class PublishTransaction(private val journal: WriteJournal, private val store: P
             }
             val recovery = runCatching { store.recover(entry) }.getOrDefault(Recovery.DEFERRED)
             if (recovery != Recovery.DEFERRED) runCatching { journal.remove(entry.key) }
-            if (recovery == Recovery.KEPT_PUBLISHED) return SaveReceipt(store.publishedUri(entry), "停止／异常前已发布，保留成功文件")
+            if (recovery == Recovery.KEPT_PUBLISHED) return SaveReceipt(store.publishedUri(entry), entry.path, "停止／异常前已发布，保留成功文件")
             throw error
         }
     }

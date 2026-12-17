@@ -28,17 +28,24 @@ import com.mxodk.weibosaver.model.ProbePost
 
 @Composable
 fun SaveActions(vm: ProbeViewModel, state: ReaderState, batch: DownloadState, post: ProbePost, onSave: (SaveChoice)->Unit) {
-    Column(Modifier.fillMaxWidth().padding(horizontal=14.dp,vertical=6.dp)) {
+    val hasSelection = state.selected.isNotEmpty()
+    val canSave = batch.ready && !batch.active
+    val canSaveAll = canSave && post.media.any { it.candidate != null }
+    Column(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=6.dp)) {
         Row(verticalAlignment=Alignment.CenterVertically) {
             Text("已选 ${state.selected.size} 项",Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
             TextButton(onClick=vm::selectAll) { Text("全选") }
-            TextButton(onClick=vm::clearSelection) { Text("取消已选") }
+            TextButton(onClick=vm::clearSelection,enabled=hasSelection) { Text("取消已选") }
         }
         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick={onSave(SaveChoice.ALL)},enabled=batch.ready && !batch.active && post.media.any { it.candidate != null },
-                modifier=Modifier.weight(1f)) { Text("全部保存") }
-            Button(onClick={onSave(SaveChoice.SELECTED)},enabled=batch.ready && !batch.active && state.selected.isNotEmpty(),
-                modifier=Modifier.weight(1f)) { Text("保存所选 (${state.selected.size})") }
+            // 无勾选时优先显示可用的「全部保存」，两项操作维持固定位置。
+            if (hasSelection) {
+                OutlinedButton(onClick={onSave(SaveChoice.ALL)},enabled=canSaveAll,modifier=Modifier.weight(1f)) { Text("全部保存") }
+            } else {
+                Button(onClick={onSave(SaveChoice.ALL)},enabled=canSaveAll,modifier=Modifier.weight(1f)) { Text("全部保存") }
+            }
+            Button(onClick={onSave(SaveChoice.SELECTED)},enabled=canSave && hasSelection,
+                modifier=Modifier.weight(1f)) { Text("保存所选") }
         }
         if(!batch.ready) TextButton(onClick=vm::retryCleanup) {Text("重试存储检查")}
         // 空闲时不重复解释保存操作，仅说明暂时不可保存的原因。

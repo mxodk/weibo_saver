@@ -39,16 +39,20 @@ class LinkResolver(private val gateway: ShortLinkGateway) {
             if (!id.matches(key)) throw ProbeFailure("INPUT","不是受支持的单个微博帖子链接")
             return InputTarget.Direct(PostReference(key))
         }
-        fun identify(input: String): InputTarget {
+        fun identify(input: String): InputTarget = identifyWithLink(input).first
+
+        fun originalLink(input: String): String = identifyWithLink(input).second
+
+        private fun identifyWithLink(input: String): Pair<InputTarget, String> {
             val value = input.trim()
             if (value.isEmpty()) throw ProbeFailure("INPUT","请输入一个微博帖子链接")
             if (value.length > 16 * 1024) throw ProbeFailure("INPUT","输入过长，请仅保留一个帖子链接")
-            if (id.matches(value)) return InputTarget.Direct(PostReference(value))
+            if (id.matches(value)) return InputTarget.Direct(PostReference(value)) to "https://m.weibo.cn/detail/$value"
             val candidates = urls.findAll(value).map { it.value.trimEnd('.',',',';',')',']','}') }.toList()
             val targets = candidates.mapNotNull { raw ->
                 val host = raw.toHttpUrlOrNull()?.host
-                if (host in hosts) target(raw) else null
-            }.distinct()
+                if (host in hosts) target(raw) to raw else null
+            }.distinctBy { it.first }
             if (targets.size > 1) throw ProbeFailure("MULTIPLE_LINKS","检测到多个帖子链接，请只保留一个")
             return targets.singleOrNull() ?: throw ProbeFailure("INPUT","没有识别到受支持的微博帖子链接")
         }

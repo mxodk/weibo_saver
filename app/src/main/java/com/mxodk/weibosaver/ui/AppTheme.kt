@@ -3,7 +3,19 @@ package com.mxodk.weibosaver.ui
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+// 解析页和历史列表共用一级标题的字号、字重和左边距。
+internal val ReaderPageHorizontalPadding = 16.dp
+
+@Composable
+internal fun ReaderPageTitle(text: String, modifier: Modifier = Modifier) {
+    Text(text,modifier=modifier,fontSize=23.sp,fontWeight=FontWeight.SemiBold)
+}
 
 @Composable
 fun ReaderTheme(appearance: Appearance, content: @Composable () -> Unit) {

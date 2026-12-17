@@ -22,10 +22,12 @@ class P5IntegrationTest {
     }
     private class Documents: TreeDocuments {
         val names=linkedMapOf<String,String>()
+        val createdIn=mutableListOf<String>()
         var writes=0;var deletes=0;var renameFails=false;var loseAck=false;var denyDelete=false
         override fun find(entry: JournalEntry,name: String)=names.filterValues {it==name}.keys.toList()
         override fun create(entry: JournalEntry,temporaryName: String): String {
             assertTrue(temporaryName.startsWith("."));assertTrue(temporaryName.endsWith(".pending"))
+            createdIn.add(requireNotNull(entry.treeUri))
             val uri="content://local/${UUID.randomUUID()}";names[uri]=temporaryName;return uri
         }
         override fun writeAndVerify(uri: String,asset: SaveAsset,token: OperationToken,fail: Boolean) {
@@ -50,6 +52,22 @@ class P5IntegrationTest {
         val j=Journal();val d=Documents();val result=save(j,d)
         assertTrue(result.uri.endsWith("-renamed"));assertEquals(1,d.writes);assertEquals(1,d.names.size)
         assertTrue(d.names.values.single().endsWith(".jpg"));assertTrue(j.records.isEmpty())
+    }
+    @Test fun imageVideoAndPackedLivePhotoShareTheSelectedFolder() {
+        val journal=Journal()
+        val documents=Documents()
+        val transaction=PublishTransaction(journal,DocumentTreeStore(documents))
+        val directory="content://tree/selected"
+        // 实况封装产物以 JPEG 发布。合成资产用于验证目录路由和最终扩展名。
+        val video=asset.copy(file=File("synthetic.mp4"),mime="video/mp4")
+        val live=asset.copy(file=File("synthetic-live.jpg"),bytes=7)
+        val receipts=listOf(asset,video,live).map { media ->
+            transaction.save(media,OperationToken(),PublicationGate(),FaultPoint.NONE,{}, {},"WeiboSaver",directory)
+        }
+        assertEquals(listOf(directory,directory,directory),documents.createdIn)
+        assertEquals(listOf("jpg","mp4","jpg"),receipts.map { documents.names.getValue(it.uri).substringAfterLast('.') })
+        assertEquals(3,receipts.map { it.uri }.toSet().size)
+        assertTrue(journal.records.isEmpty())
     }
     @Test fun treeFailureCleansOnlyOwnPendingAndPreservesUnrelatedFile() {
         val j=Journal();val d=Documents();d.names["content://unrelated"]="existing.jpg"
@@ -147,15 +165,20 @@ class P5IntegrationTest {
         assertEquals(18,done.get());assertTrue(maximum.get()<=2);assertEquals(2,maximum.get())
     }
     @Test fun defaultMediaNamesPassStrictOwnershipAndNeverUseP2Directory() {
-        val j=Journal();var captured: JournalEntry?=null
+        val j=Journal();val captured=mutableListOf<JournalEntry>()
         val store=object: PendingStore {
-            override fun insert(entry: JournalEntry,mime: String): String {captured=entry;return "content://media/1"}
+            override fun insert(entry: JournalEntry,mime: String): String {captured.add(entry);return "content://media/${captured.size}"}
             override fun write(entry: JournalEntry,asset: SaveAsset,token: OperationToken,fail: Boolean) {}
             override fun publish(entry: JournalEntry) {}
             override fun recover(entry: JournalEntry)=Recovery.KEPT_PUBLISHED
         }
-        PublishTransaction(j,store).save(asset,OperationToken(),PublicationGate(),FaultPoint.NONE,{},{},"WeiboSaver")
-        val e=requireNotNull(captured);assertEquals("Pictures/WeiboSaver/",e.path);assertTrue(OwnershipPolicy.valid(e))
+        val transaction=PublishTransaction(j,store)
+        val video=asset.copy(file=File("synthetic.mp4"),mime="video/mp4")
+        listOf(asset,video).forEach { media ->
+            transaction.save(media,OperationToken(),PublicationGate(),FaultPoint.NONE,{}, {},"WeiboSaver")
+        }
+        assertEquals(listOf("Pictures/WeiboSaver/","Movies/WeiboSaver/"),captured.map { it.path })
+        assertTrue(captured.all(OwnershipPolicy::valid))
     }
     @Test fun existingNameConflictDoesNotDeleteOrReportAnotherFileAsSuccess() {
         val j=Journal();var recoverCalls=0

@@ -13,14 +13,26 @@ android {
         // Android 12 是最低支持目标，不能随编译 SDK 升级而提高。
         minSdk = 31
         targetSdk = 36
-        versionCode = 21
-        versionName = "1.1.2"
+        versionCode = 22
+        versionName = "1.2.0"
         manifestPlaceholders["appLabel"] = "@string/app_name"
     }
     buildTypes {
         debug {
-            // 阶段验收包单独安装，避免与正式签名版本冲突。
-            if (providers.gradleProperty("p10TestApk").orNull == "true") {
+            // 独立测试包使用单独的应用 ID，避免与正式签名版本冲突。
+            if (providers.gradleProperty("m003TestApk").orNull == "true") {
+                applicationIdSuffix = ".m003test"
+                versionNameSuffix = "-m003-test"
+                manifestPlaceholders["appLabel"] = "微博下载器 M-003 测试"
+            } else if (providers.gradleProperty("p12TestApk").orNull == "true") {
+                applicationIdSuffix = ".p12test"
+                versionNameSuffix = "-p12-test-r5"
+                manifestPlaceholders["appLabel"] = "微博下载器 P12 测试"
+            } else if (providers.gradleProperty("p11TestApk").orNull == "true") {
+                applicationIdSuffix = ".p11test"
+                versionNameSuffix = "-p11-test-r2"
+                manifestPlaceholders["appLabel"] = "微博下载器 P11 测试"
+            } else if (providers.gradleProperty("p10TestApk").orNull == "true") {
                 applicationIdSuffix = ".p10test"
                 versionNameSuffix = "-p10-test-r4"
                 manifestPlaceholders["appLabel"] = "微博下载器 P10 测试"

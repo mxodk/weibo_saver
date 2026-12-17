@@ -48,12 +48,12 @@ object FolderAccess {
     fun hasWrite(context: Context, uri: String) = context.contentResolver.persistedUriPermissions.any {
         it.uri.toString()==uri && it.isWritePermission
     }
-    fun releaseUnused(context: Context, retained: Set<String>) {
+    fun releaseUnused(context: Context, retained: Set<String>, historyRead: Set<String>) {
         context.contentResolver.persistedUriPermissions.filter {it.uri.toString() !in retained}.forEach { grant ->
-            // 保留当前设置和当前批次的目录；重试仍需原授权。
-            val flags=(if(grant.isReadPermission) Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
+            // 历史只需读取旧目录。当前批次和失败重试仍保留原写入授权。
+            val flags=(if(grant.isReadPermission && grant.uri.toString() !in historyRead) Intent.FLAG_GRANT_READ_URI_PERMISSION else 0) or
                 (if(grant.isWritePermission) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
-            runCatching {context.contentResolver.releasePersistableUriPermission(grant.uri,flags)}
+            if (flags != 0) runCatching {context.contentResolver.releasePersistableUriPermission(grant.uri,flags)}
         }
     }
 }

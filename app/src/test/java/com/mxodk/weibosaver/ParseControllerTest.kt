@@ -8,6 +8,7 @@ import okhttp3.Request
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -24,7 +25,8 @@ class ParseControllerTest {
         val oldEntered=CountDownLatch(1); val oldRelease=CountDownLatch(1)
         val newEntered=CountDownLatch(1); val newRelease=CountDownLatch(1)
         try {
-            val controller=ParseController(scope,dispatcher) { input,_->
+            val accepted = CopyOnWriteArrayList<String>()
+            val controller=ParseController(scope,dispatcher,recordSuccess={ input, _ -> accepted.add(input); input }) { input,_->
                 if(input=="old") {
                     oldEntered.countDown(); check(oldRelease.await(4,TimeUnit.SECONDS))
                     if(oldFails) throw ProbeFailure("OLD_ERROR","不得覆盖新请求")
@@ -45,6 +47,7 @@ class ParseControllerTest {
                 newRelease.countDown(); await { controller.state.value.post?.id=="new-post" && !controller.state.value.busy }
             }
             assertEquals("new-post",controller.state.value.post?.id); assertEquals(2L,controller.state.value.requestId)
+            assertEquals(listOf("new"),accepted.toList())
             controller.cancel()
         } finally { oldRelease.countDown(); newRelease.countDown(); scope.cancel(); dispatcher.close() }
     }
@@ -75,6 +78,26 @@ class ParseControllerTest {
             controller.submit("https://weibo.com/123/AbC123xyz https://weibo.com/123/Def456uvw")
             await { !controller.state.value.busy }
             assertNull(controller.state.value.post); assertEquals("MULTIPLE_LINKS",controller.state.value.errorCode)
+        } finally { scope.cancel(); dispatcher.close() }
+    }
+
+    @Test fun repeatedSuccessfulParsesEachRecordTheirOwnOriginalLink() {
+        val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+        val scope = CoroutineScope(SupervisorJob()+dispatcher)
+        try {
+            val recorded = CopyOnWriteArrayList<String>()
+            val controller = ParseController(scope,dispatcher,recordSuccess={ input, _ ->
+                recorded.add(LinkResolver.originalLink(input))
+                "record-${recorded.size}"
+            }) { _, _ -> post("same-post") }
+            val direct = "http://weibo.com/123/AbC123xyz?from=share"
+            val short = "https://t.cn/AbC123xyz"
+            controller.submit("转发内容 $direct，看看"); await { !controller.state.value.busy }
+            assertEquals("record-1",controller.state.value.historyId)
+            controller.submit(short); await { !controller.state.value.busy }
+            assertEquals("record-2",controller.state.value.historyId)
+            assertEquals(listOf(direct,short),recorded.toList())
+            assertEquals("https://m.weibo.cn/detail/9007199254740993",LinkResolver.originalLink("9007199254740993"))
         } finally { scope.cancel(); dispatcher.close() }
     }
 }

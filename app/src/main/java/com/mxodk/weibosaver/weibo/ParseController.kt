@@ -8,10 +8,11 @@ import java.util.concurrent.CancellationException
 
 data class ParseState(val input: String = "", val requestInput: String = "", val busy: Boolean = false,
     val post: ProbePost? = null, val message: String = "请输入一个帖子链接或带链接的文字", val requestId: Long = 0,
-    val source: String = "手动", val errorCode: String? = null)
+    val source: String = "手动", val errorCode: String? = null, val historyId: String? = null)
 
 // 与 Android 解耦；每个成功、失败及收尾写入均在同一锁内核对序号。
 class ParseController(private val scope: CoroutineScope, private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+                      private val recordSuccess: (String, ProbePost) -> String? = { _, _ -> null },
                       private val loader: (String,OperationToken)->ProbePost) {
     private val mutable = MutableStateFlow(ParseState())
     val state = mutable.asStateFlow()
@@ -30,7 +31,8 @@ class ParseController(private val scope: CoroutineScope, private val dispatcher:
             try {
                 val post = withContext(dispatcher) { loader(input,currentToken) }
                 currentToken.check()
-                write(current) { it.copy(post=post,message=if (post.bodyStatus == BodyStatus.COMPLETE && post.mediaStatus == MediaListStatus.COMPLETE && !post.needsSupplement)
+                // 只有仍有效的成功请求入库，且当前结果发布前已分配独立历史 ID。
+                write(current) { it.copy(post=post,historyId=recordSuccess(input,post),message=if (post.bodyStatus == BodyStatus.COMPLETE && post.mediaStatus == MediaListStatus.COMPLETE && !post.needsSupplement)
                     "当前帖解析完成；文件保存仍需单独操作" else "已返回部分内容，请查看各项完整性说明") }
             } catch (_: CancellationException) { /* 取消不转换成网络失败。 */ }
             catch (error: Exception) {
@@ -41,6 +43,6 @@ class ParseController(private val scope: CoroutineScope, private val dispatcher:
     }
     @Synchronized fun cancel() {
         ++sequence; token?.cancel(); job?.cancel()
-        mutable.value = mutable.value.copy(busy=false,post=null,message="已取消解析",requestId=sequence,errorCode=null)
+        mutable.value = mutable.value.copy(busy=false,post=null,message="已取消解析",requestId=sequence,errorCode=null,historyId=null)
     }
 }

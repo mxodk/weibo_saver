@@ -7,6 +7,7 @@ import android.app.Activity
 import android.Manifest
 import android.os.Build
 import android.content.pm.PackageManager
+import androidx.activity.compose.BackHandler
 import androidx.core.content.ContextCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,6 +17,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
@@ -24,6 +27,8 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
@@ -32,9 +37,12 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -76,6 +84,10 @@ fun ReaderApp(vm: ProbeViewModel = viewModel()) {
     val focusManager=LocalFocusManager.current
     val keyboard=LocalSoftwareKeyboardController.current
     val listState=rememberLazyListState()
+    val historyListState=rememberLazyListState()
+    val tabState = rememberSaveableStateHolder()
+    var showHistory by rememberSaveable { mutableStateOf(false) }
+    var historyEntryId by rememberSaveable { mutableStateOf<String?>(null) }
     var inputFocused by remember {mutableStateOf(false)}
     var inputBounds by remember {mutableStateOf<Rect?>(null)}
     val drag=rememberDragSelection(state.parse.requestId,state.selected,listState,vm::setSelected)
@@ -87,10 +99,16 @@ fun ReaderApp(vm: ProbeViewModel = viewModel()) {
     val notifyPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {granted->
         if(!granted) scope.launch {snack.showSnackbar("通知权限未开启，系统可能限制通知展示；请在面板查看保存结果")}
     }
+    BackHandler(enabled=showHistory) {
+        if (historyEntryId != null) historyEntryId=null else showHistory=false
+    }
+    LaunchedEffect(historyEntryId) { vm.selectHistoryEntry(historyEntryId) }
+    LaunchedEffect(vm) { vm.history.notices.collect { snack.showSnackbar(it) } }
     LaunchedEffect(notificationEntry.request?.sequence,batch.batch,batch.ready,batch.snapshot!=null) {
         val request=notificationEntry.request ?: return@LaunchedEffect
         if(!batch.ready) return@LaunchedEffect
         if(request.matches(batch.batch,batch.snapshot!=null)) {
+            showHistory=false
             showSettings=false;showReport=false
             vm.preview(null);focusManager.clearFocus(force=true);keyboard?.hide()
             vm.revealDownloadSummary()
@@ -98,8 +116,8 @@ fun ReaderApp(vm: ProbeViewModel = viewModel()) {
         } else snack.showSnackbar("该批次记录已不可用，可查看当前保存状态")
         vm.consumeNotification(request.sequence)
     }
-    fun copyText(value: String) {
-        (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("微博正文",value))
+    fun copyText(value: String, label: String = "微博正文") {
+        (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText(label,value))
         scope.launch { snack.showSnackbar("已复制") }
     }
     fun parse() {
@@ -148,85 +166,119 @@ fun ReaderApp(vm: ProbeViewModel = viewModel()) {
             bottomBar={
                 Surface(color=MaterialTheme.colorScheme.surface,shadowElevation=6.dp) {
                     Column(Modifier.navigationBarsPadding()) {
-                        if(showSummary) TaskSummary(batch,
-                            previousPost=batch.snapshot?.requestId != state.parse.requestId,
-                            onDetails={detailsBatch=batch.batch},onStop=vm::stopSaving,
-                            onRetry=::retry,onDismiss=vm::dismissDownloadSummary)
-                        state.parse.post?.takeIf { it.media.isNotEmpty() }?.let { post ->
-                            SaveActions(vm,state,batch,post,onSave={ save(it) })
+                        if (!showHistory) BoxWithConstraints(Modifier.fillMaxWidth()) {
+                            // 横屏或大字体下允许操作区滚动，给内容和导航留出可见空间。
+                            Column(Modifier.heightIn(max=maxHeight * .53f).verticalScroll(rememberScrollState())) {
+                                if(showSummary) TaskSummary(batch,
+                                    previousPost=batch.snapshot?.requestId != state.parse.requestId,
+                                    onDetails={detailsBatch=batch.batch},onStop=vm::stopSaving,
+                                    onRetry=::retry,onDismiss=vm::dismissDownloadSummary)
+                                state.parse.post?.takeIf { it.media.isNotEmpty() }?.let { post ->
+                                    SaveActions(vm,state,batch,post,onSave={ save(it) })
+                                }
+                            }
+                        }
+                        HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
+                        Row(Modifier.fillMaxWidth().selectableGroup()) {
+                            ReaderTab("解析",HistorySymbol.PARSE,!showHistory,Modifier.weight(1f)) { showHistory=false }
+                            ReaderTab("解析历史",HistorySymbol.CLOCK,showHistory,Modifier.weight(1f)) {
+                                if (showHistory) historyEntryId=null
+                                focusManager.clearFocus(force=true)
+                                keyboard?.hide()
+                                showHistory=true
+                            }
                         }
                     }
                 }
             }) { padding ->
             // 列表视口不随 IME 缩小，键盘始终覆盖已完整绘制的内容，避免收起时露出裁切色带。
-            LazyColumn(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).then(drag.modifier),state=listState,
-                contentPadding=PaddingValues(horizontal=14.dp,vertical=14.dp),verticalArrangement=Arrangement.spacedBy(22.dp)) {
-                item {
-                    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-                        Text("微博下载器",fontSize=24.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
-                        TextButton(onClick={showSettings=true}) { Text("设置") }
+            val content = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
+            if (showHistory) tabState.SaveableStateProvider("history") {
+                HistoryPage(vm,historyEntryId,historyListState,content,onOpen={historyEntryId=it},
+                    onBack={historyEntryId=null},onCopy={copyText(it,"微博原链接")},
+                    onError={message->scope.launch {snack.showSnackbar(message)}})
+            } else tabState.SaveableStateProvider("parse") {
+                LazyColumn(content.then(drag.modifier),state=listState,
+                    contentPadding=PaddingValues(horizontal=ReaderPageHorizontalPadding,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+                    item {
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+                            ReaderPageTitle("微博下载器",Modifier.weight(1f))
+                            TextButton(onClick={showSettings=true}) { Text("设置") }
+                        }
                     }
-                }
-                item { InputCard(vm,state,onParse=::parse,onInputFocus={inputFocused=it},onInputBounds={inputBounds=it}) }
-                if(state.parse.busy) item {
-                    AppCard { LinearProgressIndicator(Modifier.fillMaxWidth());Text("正在解析当前帖子…") }
-                } else if(state.parse.post == null) item {
-                    if(state.parse.errorCode != null) AppCard {
-                        Text("解析未完成",fontWeight=FontWeight.SemiBold,color=MaterialTheme.colorScheme.error)
-                        Text(state.parse.message)
-                        TextButton(onClick=::parse) { Text("重试解析") }
-                    } else Column(Modifier.fillMaxWidth().padding(vertical=48.dp),horizontalAlignment=Alignment.CenterHorizontally,
-                        verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                        Text("↗",fontSize=42.sp,color=MaterialTheme.colorScheme.primary)
-                        Text("从一条微博开始",fontSize=20.sp,fontWeight=FontWeight.SemiBold)
-                        Text("粘贴帖子链接，然后点击解析",color=MaterialTheme.colorScheme.onSurfaceVariant)
+                    item { InputCard(vm,state,onParse=::parse,onInputFocus={inputFocused=it},onInputBounds={inputBounds=it}) }
+                    if(state.parse.busy) item {
+                        AppCard { LinearProgressIndicator(Modifier.fillMaxWidth());Text("正在解析当前帖子…") }
+                    } else if(state.parse.post == null) item {
+                        if(state.parse.errorCode != null) AppCard {
+                            Text("解析未完成",fontWeight=FontWeight.SemiBold,color=MaterialTheme.colorScheme.error)
+                            Text(state.parse.message)
+                            TextButton(onClick=::parse) { Text("重试解析") }
+                        } else Column(Modifier.fillMaxWidth().padding(vertical=48.dp),horizontalAlignment=Alignment.CenterHorizontally,
+                            verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                            Text("↗",fontSize=42.sp,color=MaterialTheme.colorScheme.primary)
+                            Text("从一条微博开始",fontSize=20.sp,fontWeight=FontWeight.SemiBold)
+                            Text("粘贴帖子链接，然后点击解析",color=MaterialTheme.colorScheme.onSurfaceVariant)
 
-                        if(state.parse.requestId > 0) Text(state.parse.message + if(batch.active && state.parse.message=="已取消解析") "，下载继续" else "",style=MaterialTheme.typography.bodySmall)
+                            if(state.parse.requestId > 0) Text(state.parse.message + if(batch.active && state.parse.message=="已取消解析") "，下载继续" else "",style=MaterialTheme.typography.bodySmall)
+                        }
                     }
-                }
-                state.parse.post?.let { post -> item(key="result-${state.parse.requestId}") {
-                    AppCard {
-                        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                            Box(Modifier.size(42.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),contentAlignment=Alignment.Center) {
-                                Text(post.author?.name?.take(1)?.ifEmpty { "微" } ?: "微",fontWeight=FontWeight.Bold)
+                    state.parse.post?.let { post -> item(key="result-${state.parse.requestId}") {
+                        AppCard {
+                            Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                                Box(Modifier.size(36.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainer),contentAlignment=Alignment.Center) {
+                                    Text(post.author?.name?.take(1)?.ifEmpty { "微" } ?: "微",color=MaterialTheme.colorScheme.primary,fontWeight=FontWeight.Bold)
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    Text(post.author?.name?.ifEmpty { "当前帖子" } ?: "当前帖子",fontWeight=FontWeight.SemiBold)
+                                    if(post.isRepost) Text("转发帖",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                TextButton(onClick={copyText(post.text)},enabled=post.text.isNotEmpty(),
+                                    contentPadding=PaddingValues(horizontal=6.dp)) { Text("复制正文") }
                             }
-                            Column(Modifier.weight(1f)) {
-                                Text(post.author?.name?.ifEmpty { "当前帖子" } ?: "当前帖子",fontWeight=FontWeight.SemiBold)
-                                if(post.isRepost) Text("转发帖",style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            var expanded by rememberSaveable(state.parse.requestId) { mutableStateOf(false) }
+                            var overflowing by remember(state.parse.requestId) { mutableStateOf(false) }
+                            SelectionContainer { Text(post.text.ifEmpty { "未获取到正文" },fontSize=14.sp,lineHeight=23.sp,
+                                maxLines=if(expanded) Int.MAX_VALUE else 10,overflow=TextOverflow.Ellipsis,
+                                onTextLayout={if(!expanded) overflowing=it.hasVisualOverflow}) }
+                            if(expanded || overflowing) TextButton(onClick={expanded=!expanded}) { Text(if(expanded) "收起正文" else "展开正文") }
+                            if(post.media.isEmpty()) Text(if(post.mediaStatus == MediaListStatus.COMPLETE) "此帖没有图片或视频" else "未能获取媒体列表",
+                                style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                            else {
+                                HorizontalDivider()
+                                val counts = post.media.groupingBy { it.kind }.eachCount()
+                                val labels = listOfNotNull(
+                                    counts[MediaKind.IMAGE]?.let { "$it 张图片" },
+                                    counts[MediaKind.LIVE_PHOTO]?.let { "$it 张实况照片" },
+                                    counts[MediaKind.VIDEO]?.let { "$it 个视频" }
+                                )
+                                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                    Text("媒体",fontWeight=FontWeight.SemiBold,modifier=Modifier.alignByBaseline())
+                                    Text(labels.joinToString(" · "),style=MaterialTheme.typography.bodySmall,
+                                        color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.alignByBaseline())
+                                }
+                                if (post.media.count { it.candidate != null } > 1) {
+                                    Text("长按后滑动可多选",style=MaterialTheme.typography.bodySmall,
+                                        color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                post.media.chunked(3).forEach { row -> Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                                    row.forEach { media -> MediaTile(vm,media,media.id in state.selected,Modifier.weight(1f),drag.bounds) }
+                                    repeat(3-row.size) { Spacer(Modifier.weight(1f)) }
+                                } }
+
+
                             }
-                            OutlinedButton(onClick={copyText(post.text)},enabled=post.text.isNotEmpty()) { Text("复制正文") }
                         }
-                        var expanded by rememberSaveable(state.parse.requestId) { mutableStateOf(false) }
-                        var overflowing by remember(state.parse.requestId) { mutableStateOf(false) }
-                        SelectionContainer { Text(post.text.ifEmpty { "未获取到正文" },fontSize=14.sp,lineHeight=23.sp,
-                            maxLines=if(expanded) Int.MAX_VALUE else 10,overflow=TextOverflow.Ellipsis,
-                            onTextLayout={if(!expanded) overflowing=it.hasVisualOverflow}) }
-                        if(expanded || overflowing) TextButton(onClick={expanded=!expanded}) { Text(if(expanded) "收起正文" else "展开正文") }
-                        if(post.media.isEmpty()) Text(if(post.mediaStatus == MediaListStatus.COMPLETE) "此帖没有图片或视频" else "未能获取媒体列表",
-                            style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                        else {
-                            HorizontalDivider()
-                            val images=post.media.count { it.kind != MediaKind.VIDEO };val videos=post.media.size-images
-                            Text("媒体 · $images 张图片 / $videos 个视频",fontWeight=FontWeight.SemiBold)
-                            Text("长按后滑动可多选",style=MaterialTheme.typography.bodySmall,
-                                color=MaterialTheme.colorScheme.onSurfaceVariant)
-                            post.media.chunked(3).forEach { row -> Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                                row.forEach { media -> MediaTile(vm,media,media.id in state.selected,Modifier.weight(1f),drag.bounds) }
-                                repeat(3-row.size) { Spacer(Modifier.weight(1f)) }
-                            } }
-
-
+                    } }
+                    item {
+                        Column {
+                            // 开发诊断入口仅供 Debug 使用，正式包不显示。
+                            if(BuildConfig.DEBUG) {
+                                TextButton(onClick={showReport=true}) { Text("开发验证版 ${BuildConfig.VERSION_NAME}",style=MaterialTheme.typography.labelSmall) }
+                            }
+                            // 只增加列表末尾的可滚动余量，不改变视口或裁切边界；已消费固定底栏边距。
+                            Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.ime))
                         }
-                    }
-                } }
-                item {
-                    Column {
-                        // 开发诊断入口仅供 Debug 使用，正式包不显示。
-                        if(BuildConfig.DEBUG) {
-                            TextButton(onClick={showReport=true}) { Text("开发验证版 ${BuildConfig.VERSION_NAME}",style=MaterialTheme.typography.labelSmall) }
-                        }
-                        // 只增加列表末尾的可滚动余量，不改变视口或裁切边界；已消费固定底栏边距。
-                        Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.ime))
                     }
                 }
             }
@@ -235,8 +287,23 @@ fun ReaderApp(vm: ProbeViewModel = viewModel()) {
         if(!batch.ready) LaunchedEffect(batch.message) {snack.showSnackbar(batch.message)}
         if(BuildConfig.DEBUG && showReport) AlertDialog(onDismissRequest={showReport=false},title={Text("验证信息")},text={Text("解析、预览和保存均使用真实资源。保存结果以发布完成为准；可复制脱敏诊断反馈问题。")},
             confirmButton={TextButton(onClick={copyText(vm.report());showReport=false}) {Text("复制诊断")}},dismissButton={TextButton(onClick={showReport=false}) {Text("关闭")}})
-        if(detailsBatch == batch.batch && showSummary && batch.failed > 0) DownloadSheet(batch,onDismiss={detailsBatch=null},onRetry=::retry)
-        if(state.previewId != null) PreviewDialog(vm,state) { id -> save(SaveChoice.SELECTED, id) }
+        if(!showHistory && detailsBatch == batch.batch && showSummary && batch.failed > 0) DownloadSheet(batch,onDismiss={detailsBatch=null},onRetry=::retry)
+        if(!showHistory && state.previewId != null) PreviewDialog(vm,state) { id -> save(SaveChoice.SELECTED, id) }
+    }
+}
+
+@Composable
+private fun ReaderTab(label: String, symbol: HistorySymbol, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    val contentColor = if (selected) scheme.primary else scheme.onSurfaceVariant
+    // 56dp 是常规高度，文字放大时可自然增高；系统导航边距由外层处理。
+    Column(modifier.heightIn(min=56.dp).selectable(selected=selected,role=Role.Tab,onClick=onClick).padding(vertical=4.dp),
+        horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(2.dp,Alignment.CenterVertically)) {
+        Box(Modifier.size(width=46.dp,height=26.dp).background(if (selected) scheme.surfaceContainer else Color.Transparent,CircleShape),
+            contentAlignment=Alignment.Center) {
+            CompositionLocalProvider(LocalContentColor provides contentColor) { HistoryGlyph(symbol) }
+        }
+        Text(label,style=MaterialTheme.typography.labelMedium,color=contentColor)
     }
 }
 
@@ -247,18 +314,56 @@ private fun AppCard(content: @Composable ColumnScope.()->Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InputCard(vm: ProbeViewModel, state: ReaderState, onParse: ()->Unit, onInputFocus: (Boolean)->Unit, onInputBounds: (Rect)->Unit) {
     var focused by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    val requester = remember { FocusRequester() }
+    val canParse = !state.parse.busy || state.parse.input != state.parse.requestInput
+    val compact = state.parse.post != null && !state.parse.busy && !editing && !focused
     AppCard {
-        OutlinedTextField(value=state.parse.input,onValueChange=vm::editInput,modifier=Modifier.fillMaxWidth()
-            .onFocusChanged {focused=it.isFocused;onInputFocus(it.isFocused)}
-            .onGloballyPositioned {val position=it.positionInRoot();onInputBounds(Rect(position.x,position.y,position.x+it.size.width,position.y+it.size.height))},
-            placeholder={if(!focused) Text("请粘贴帖子链接")},minLines=2,maxLines=4,shape=RoundedCornerShape(12.dp))
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp),verticalAlignment=Alignment.CenterVertically) {
-            if(state.parse.busy) OutlinedButton(onClick=vm::cancel) {Text("取消解析")}
-            Spacer(Modifier.weight(1f))
-            Button(onClick=onParse,enabled=!state.parse.busy || state.parse.input != state.parse.requestInput) {Text("解析")}
+        if (compact) {
+            val density = LocalDensity.current
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val inline = maxWidth >= 240.dp * density.fontScale.coerceAtLeast(1f)
+                val link: @Composable (Modifier) -> Unit = { modifier ->
+                    // 收起态只省略显示，展开后继续编辑原输入。
+                    val shape = RoundedCornerShape(12.dp)
+                    Text(state.parse.input.ifBlank { "请粘贴帖子链接" }, modifier
+                        .clip(shape).background(MaterialTheme.colorScheme.surfaceContainer)
+                        .clickable(role=Role.Button, onClickLabel="编辑链接") { editing=true }
+                        .heightIn(min=48.dp).padding(horizontal=12.dp,vertical=13.dp),
+                        maxLines=1,overflow=TextOverflow.Ellipsis,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (inline) Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(10.dp)) {
+                    link(Modifier.weight(1f))
+                    Button(onClick=onParse) { Text("解析") }
+                } else Column(horizontalAlignment=Alignment.End) {
+                    link(Modifier.fillMaxWidth())
+                    Button(onClick=onParse) { Text("解析") }
+                }
+            }
+        } else {
+            OutlinedTextField(value=state.parse.input,onValueChange=vm::editInput,modifier=Modifier.fillMaxWidth()
+                .focusRequester(requester).onFocusChanged {
+                    if (focused && !it.isFocused) editing=false
+                    focused=it.isFocused
+                    onInputFocus(it.isFocused)
+                }
+                .onGloballyPositioned {val position=it.positionInRoot();onInputBounds(Rect(position.x,position.y,position.x+it.size.width,position.y+it.size.height))},
+                placeholder={if(!focused) Text("请粘贴帖子链接")},minLines=2,maxLines=4,shape=RoundedCornerShape(12.dp))
+            if (editing && !focused) {
+                val keyboard = LocalSoftwareKeyboardController.current
+                LaunchedEffect(requester) {
+                    requester.requestFocus()
+                    keyboard?.show()
+                }
+            }
+            FlowRow(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(10.dp,Alignment.End)) {
+                if(state.parse.busy) OutlinedButton(onClick=vm::cancel) {Text("取消解析")}
+                Button(onClick=onParse,enabled=canParse) {Text("解析")}
+            }
         }
     }
 }

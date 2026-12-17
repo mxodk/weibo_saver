@@ -1,14 +1,14 @@
 package com.mxodk.weibosaver.ui
 
+import android.net.Uri
 import android.view.LayoutInflater
 import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.DialogWindowProvider
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.semantics.Role
@@ -29,10 +29,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
@@ -40,12 +43,13 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.PlayerView
@@ -54,6 +58,55 @@ import coil3.request.ImageRequest
 import com.mxodk.weibosaver.R
 import com.mxodk.weibosaver.entry.ProbeViewModel
 import com.mxodk.weibosaver.model.*
+import java.util.Locale
+
+private val PreviewBackground = Color(0xFF111318)
+private val PreviewControlColor = Color(0xE6292D36)
+private val PreviewColors = darkColorScheme(background=PreviewBackground,surface=PreviewBackground,
+    onBackground=Color.White,onSurface=Color.White,primary=Color(0xFFB9CDFF))
+
+@Composable
+internal fun PreviewSurface(content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme=PreviewColors) {
+        Surface(color=PreviewBackground,contentColor=Color.White,content=content)
+    }
+}
+
+@Composable
+internal fun PreviewSystemBars() {
+    val view = LocalView.current
+    SideEffect {
+        (view.parent as? DialogWindowProvider)?.window?.let { window ->
+            WindowCompat.getInsetsController(window, view).apply {
+                isAppearanceLightStatusBars = false
+                isAppearanceLightNavigationBars = false
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PreviewHeader(position: Int, total: Int, modifier: Modifier, onClose: () -> Unit) {
+    Box(modifier.fillMaxWidth().statusBarsPadding()
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+        .padding(horizontal=10.dp,vertical=4.dp)) {
+        IconButton(onClick=onClose, modifier=Modifier.align(Alignment.CenterStart)
+            .semantics { contentDescription="关闭预览" }) {
+            Box(Modifier.size(40.dp).background(PreviewControlColor,CircleShape),contentAlignment=Alignment.Center) {
+                Canvas(Modifier.size(16.dp)) {
+                    val stroke = 2.dp.toPx()
+                    drawLine(Color.White,Offset(stroke,stroke),Offset(size.width-stroke,size.height-stroke),stroke,StrokeCap.Round)
+                    drawLine(Color.White,Offset(size.width-stroke,stroke),Offset(stroke,size.height-stroke),stroke,StrokeCap.Round)
+                }
+            }
+        }
+        if (total > 1) {
+            Text("$position / $total",Modifier.align(Alignment.Center)
+                .padding(horizontal=50.dp).background(PreviewControlColor,CircleShape)
+                .padding(horizontal=12.dp,vertical=6.dp), style=MaterialTheme.typography.labelLarge)
+        }
+    }
+}
 
 @Composable
 private fun lifecycleStarted(): Boolean {
@@ -98,7 +151,8 @@ fun PreviewDialog(vm: ProbeViewModel, state: ReaderState, saveStill: (String) ->
     val index = post.media.indexOfFirst { it.id == state.previewId }
     if(index < 0) return
     val pager=rememberPagerState(initialPage=index,pageCount={post.media.size})
-    var zoomed by remember {mutableStateOf(false)}
+    var zoom by remember { mutableFloatStateOf(1f) }
+    val zoomed = zoom > 1f
     val media=post.media[pager.currentPage]
     val settledMedia = post.media[pager.settledPage]
     val active = lifecycleStarted()
@@ -108,35 +162,22 @@ fun PreviewDialog(vm: ProbeViewModel, state: ReaderState, saveStill: (String) ->
     }
     var toolsVisible by remember { mutableStateOf(true) }
     var resetZoom by remember { mutableIntStateOf(0) }
-    val showSwipeHint by vm.previewSwipeHint.collectAsStateWithLifecycle()
-    DisposableEffect(Unit) { onDispose { if(post.media.size>1) vm.dismissPreviewHint() } }
     LaunchedEffect(pager.currentPage) {
-        zoomed=false
+        zoom=1f
         toolsVisible=true
         vm.preview(post.media[pager.currentPage].id)
     }
     Dialog(onDismissRequest={vm.preview(null)},properties=DialogProperties(usePlatformDefaultWidth=false,decorFitsSystemWindows=false)) {
-        val view=LocalView.current
-        val light=MaterialTheme.colorScheme.background.luminance() > .5f
-        SideEffect {
-            (view.parent as? DialogWindowProvider)?.window?.let { window ->
-                WindowCompat.getInsetsController(window,view).apply {
-                    isAppearanceLightStatusBars=light;isAppearanceLightNavigationBars=light
-                }
-            }
-        }
-        Surface(color=MaterialTheme.colorScheme.background,contentColor=MaterialTheme.colorScheme.onBackground) {
+        PreviewSystemBars()
+        PreviewSurface {
             BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
                 val toolbarLimit = maxHeight * .45f
                 val density = LocalDensity.current
-                var topToolbarHeight by remember { mutableIntStateOf(0) }
-                var bottomToolbarHeight by remember { mutableIntStateOf(0) }
-                val navigationBottom = WindowInsets.navigationBars.getBottom(density)
+                val navigationBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
                 // 实况底栏和「播放」共用固定预留区，工具栏显隐时按钮位置不变。
                 val liveToolbarSpace = minOf(toolbarLimit,
-                    104.dp * density.fontScale.coerceAtLeast(1f) + with(density) { navigationBottom.toDp() })
-                val showPageHint = post.media.size > 1 && showSwipeHint && !zoomed
-                val hasBottomToolbar = media.kind == MediaKind.LIVE_PHOTO || zoomed || showPageHint
+                    104.dp * density.fontScale.coerceAtLeast(1f) + navigationBottom)
+                val hasBottomToolbar = media.kind == MediaKind.LIVE_PHOTO || zoomed
                 // 图片占用完整视口；工具栏单独绘制，缩放不会改变其位置和尺寸。
                 HorizontalPager(state=pager, userScrollEnabled=!zoomed, modifier=Modifier.fillMaxSize(),
                     key={post.media[it].id}) { page ->
@@ -145,8 +186,7 @@ fun PreviewDialog(vm: ProbeViewModel, state: ReaderState, saveStill: (String) ->
                         val thumbnail = item.preview?.url ?: item.candidate?.url?.takeIf { item.kind != MediaKind.VIDEO }
                         NetworkImage(thumbnail, vm, false, Modifier.fillMaxSize(), fit = true)
                     } else if(item.kind==MediaKind.VIDEO) VideoPreview(item,vm,Modifier.fillMaxSize()
-                        .padding(top=with(density) {topToolbarHeight.toDp()},
-                            bottom=with(density) {if(hasBottomToolbar) bottomToolbarHeight.toDp() else navigationBottom.toDp()})
+                        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical))
                         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)),
                         visible=page==pager.currentPage && !pager.isScrollInProgress)
                     else {
@@ -154,7 +194,7 @@ fun PreviewDialog(vm: ProbeViewModel, state: ReaderState, saveStill: (String) ->
                             !pager.isScrollInProgress && motionState.isPlayingAttempt
                         ZoomableImage(item, vm, current=page==pager.currentPage, reset=resetZoom,
                             onTap={ toolsVisible=!toolsVisible },
-                            onZoomChanged={ if(page==pager.currentPage) zoomed=it }) { frame ->
+                            onZoomChanged={ if(page==pager.currentPage) zoom=it }) { frame ->
                             if (showMotion) {
                                 LiveMotionPreview(motionUrl, vm, frame, onState = { motionState = it })
                             }
@@ -181,42 +221,31 @@ fun PreviewDialog(vm: ProbeViewModel, state: ReaderState, saveStill: (String) ->
                     }
                 }
                 if(toolsVisible || media.kind==MediaKind.VIDEO) {
-                    Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth().onSizeChanged {topToolbarHeight=it.height}, color=MaterialTheme.colorScheme.surface) {
-                        Row(Modifier.statusBarsPadding().padding(horizontal=12.dp, vertical=4.dp),
-                            verticalAlignment=Alignment.CenterVertically) {
-                            FilledTonalButton(onClick={vm.preview(null)}) {
-                                Text("关闭")
-                            }
-                            Text("${pager.currentPage+1} / ${post.media.size}", Modifier.padding(start=16.dp),
-                                color=MaterialTheme.colorScheme.onSurface)
-                        }
-                    }
-                    if(hasBottomToolbar) {
-                        Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth().onSizeChanged {bottomToolbarHeight=it.height}, color=MaterialTheme.colorScheme.surface) {
-                            val bottomLimit = if (media.kind == MediaKind.LIVE_PHOTO) liveToolbarSpace else toolbarLimit
-                            Column(Modifier.heightIn(max=bottomLimit).verticalScroll(rememberScrollState())
-                                .navigationBarsPadding().padding(12.dp), verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                                if(media.kind==MediaKind.LIVE_PHOTO) {
-                                    val message = when {
-                                        media.id != settledMedia.id -> null
-                                        motionUrl == null -> "实况照片缺少动态资源"
-                                        motionState == MotionState.LOADING -> "正在加载实况"
-                                        motionState == MotionState.FAILED -> "实况加载失败"
-                                        else -> null
-                                    }
-                                    if (message != null) Text(message, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        style = MaterialTheme.typography.bodySmall)
+                    PreviewHeader(pager.currentPage+1,post.media.size,Modifier.align(Alignment.TopCenter)) { vm.preview(null) }
+                    if(hasBottomToolbar && media.kind != MediaKind.VIDEO) {
+                        val bottomLimit = if (media.kind == MediaKind.LIVE_PHOTO) liveToolbarSpace else toolbarLimit
+                        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                            .navigationBarsPadding().padding(horizontal=12.dp,vertical=8.dp)
+                            .heightIn(max=(bottomLimit-navigationBottom-16.dp).coerceAtLeast(0.dp))
+                            .verticalScroll(rememberScrollState()),
+                            horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(4.dp)) {
+                            if(media.kind==MediaKind.LIVE_PHOTO) {
+                                val message = when {
+                                    media.id != settledMedia.id -> null
+                                    motionUrl == null -> "实况照片缺少动态资源"
+                                    motionState == MotionState.LOADING -> "正在加载实况"
+                                    motionState == MotionState.FAILED -> "实况加载失败"
+                                    else -> null
                                 }
-                                PreviewActions(zoomed=zoomed, live=media.kind==MediaKind.LIVE_PHOTO,
-                                    canSave=media.candidate!=null, onReset={resetZoom++}, onSave={saveStill(media.id)},
-                                    canRetry = media.kind == MediaKind.LIVE_PHOTO && media.id == settledMedia.id &&
-                                        motionState == MotionState.FAILED && !pager.isScrollInProgress,
-                                    onRetry = { motionState = MotionState.LOADING })
-                                if (showPageHint) {
-                                    Text("左右滑动切换",
-                                        style=MaterialTheme.typography.labelSmall, color=MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
+                                if (message != null) Text(message,Modifier.background(PreviewControlColor,CircleShape)
+                                    .padding(horizontal=10.dp,vertical=4.dp),style=MaterialTheme.typography.bodySmall)
                             }
+                            PreviewActions(zoom=zoom, live=media.kind==MediaKind.LIVE_PHOTO,
+                                canSave=media.candidate!=null, onReset={resetZoom++}, onSave={saveStill(media.id)},
+                                canRetry = media.kind == MediaKind.LIVE_PHOTO && media.id == settledMedia.id &&
+                                    motionState == MotionState.FAILED && !pager.isScrollInProgress,
+                                onRetry = { motionState = MotionState.LOADING })
                         }
                     }
                 }
@@ -227,23 +256,43 @@ fun PreviewDialog(vm: ProbeViewModel, state: ReaderState, saveStill: (String) ->
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PreviewActions(zoomed: Boolean, live: Boolean, canSave: Boolean, onReset: () -> Unit, onSave: () -> Unit,
+private fun PreviewActions(zoom: Float, live: Boolean, canSave: Boolean, onReset: () -> Unit, onSave: () -> Unit,
                            canRetry: Boolean, onRetry: () -> Unit) {
     FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-        if (canRetry) OutlinedButton(onClick = onRetry) { Text("重新加载") }
-        if(live) Button(onClick=onSave, enabled=canSave) { Text("仅保存静态图片") }
-        if(zoomed) OutlinedButton(onClick=onReset) { Text("还原缩放") }
+        val colors = ButtonDefaults.buttonColors(containerColor=PreviewControlColor,contentColor=Color.White,
+            disabledContainerColor=PreviewControlColor,disabledContentColor=Color.White.copy(alpha=.55f))
+        if (canRetry) Button(onClick=onRetry,colors=colors) { Text("重新加载") }
+        if(live) Button(onClick=onSave,enabled=canSave,colors=colors) { Text("仅保存静态图片") }
+        if(zoom>1f) ResetZoomButton(zoom,onReset)
+    }
+}
+
+@Composable
+internal fun ResetZoomButton(zoom: Float, onReset: () -> Unit) {
+    Button(onClick=onReset,colors=ButtonDefaults.buttonColors(containerColor=PreviewControlColor,contentColor=Color.White)) {
+        Text(String.format(Locale.ROOT,"%.1f×  ·  还原缩放",zoom))
     }
 }
 
 @Composable
 private fun ZoomableImage(media: ProbeMedia, vm: ProbeViewModel, current: Boolean, reset: Int,
-                          onTap: () -> Unit, onZoomChanged: (Boolean) -> Unit,
+                          onTap: () -> Unit, onZoomChanged: (Float) -> Unit,
                           motion: @Composable (Modifier) -> Unit) {
-    var zoom by remember(media.id) { mutableFloatStateOf(1f) }
-    var offset by remember(media.id) { mutableStateOf(Offset.Zero) }
+    ZoomableFrame(media.id,current,reset,onTap,onZoomChanged,motion) { modifier, onSize ->
+        NetworkImage(media.candidate?.url ?: media.preview?.url, vm, true, modifier,
+            onImageSize=onSize,
+            fallbackUrl=(media.preview?.url ?: media.candidate?.url)?.takeIf { media.kind == MediaKind.LIVE_PHOTO })
+    }
+}
+
+@Composable
+internal fun ZoomableFrame(id: String, current: Boolean, reset: Int, onTap: () -> Unit,
+    onZoomChanged: (Float) -> Unit, motion: @Composable (Modifier) -> Unit = {},
+    image: @Composable (Modifier, (Int, Int) -> Unit) -> Unit) {
+    var zoom by remember(id) { mutableFloatStateOf(1f) }
+    var offset by remember(id) { mutableStateOf(Offset.Zero) }
     var viewport by remember { mutableStateOf(IntSize.Zero) }
-    var imageSize by remember(media.id) { mutableStateOf(IntSize.Zero) }
+    var imageSize by remember(id) { mutableStateOf(IntSize.Zero) }
     val notify by rememberUpdatedState(onZoomChanged)
     val tap by rememberUpdatedState(onTap)
     fun constrain(value: Offset, scale: Float): Offset {
@@ -253,7 +302,7 @@ private fun ZoomableImage(media: ProbeMedia, vm: ProbeViewModel, current: Boolea
     LaunchedEffect(current, reset) {
         zoom=1f
         offset=Offset.Zero
-        if(current) notify(false)
+        if(current) notify(1f)
     }
     LaunchedEffect(viewport, imageSize) { offset=constrain(offset, zoom) }
     val gestures=rememberTransformableState { change, pan, _ ->
@@ -261,19 +310,19 @@ private fun ZoomableImage(media: ProbeMedia, vm: ProbeViewModel, current: Boolea
             zoom=(zoom*change).coerceIn(1f,5f)
             if(zoom<=1.01f) zoom=1f
             offset=constrain(offset+pan, zoom)
-            notify(zoom>1f)
+            notify(zoom)
         }
     }
     // 原始比例由 Pager 处理横滑，放大后由图片处理平移。双击以点击位置为中心放大。
     Box(Modifier.fillMaxSize().clipToBounds().onSizeChanged { viewport=it }
-        .pointerInput(media.id) {
+        .pointerInput(id) {
             detectTapGestures(onTap={tap()}, onDoubleTap={ position ->
                 if(imageSize.width>0 && imageSize.height>0) {
                     val next=if(zoom>1f) 1f else 2.5f
                     val center=Offset(viewport.width/2f, viewport.height/2f)
                     offset=if(next==1f) Offset.Zero else constrain((center-position)*(next-1f),next)
                     zoom=next
-                    notify(zoom>1f)
+                    notify(zoom)
                 }
             })
         }.transformable(gestures, canPan={zoom>1f}), contentAlignment=Alignment.Center) {
@@ -284,11 +333,7 @@ private fun ZoomableImage(media: ProbeMedia, vm: ProbeViewModel, current: Boolea
             translationX = offset.x
             translationY = offset.y
         }, contentAlignment = Alignment.Center) {
-            NetworkImage(media.candidate?.url ?: media.preview?.url, vm, true,
-                Modifier.fillMaxSize(),
-                onImageSize = { width, height -> imageSize = IntSize(width, height) },
-                fallbackUrl = (media.preview?.url ?: media.candidate?.url)
-                    ?.takeIf { media.kind == MediaKind.LIVE_PHOTO })
+            image(Modifier.fillMaxSize()) { width, height -> imageSize=IntSize(width,height) }
             // 封面尺寸未知时只显示等比占位，避免视频先填满视口再缩回。
             if (imageSize.width > 0 && imageSize.height > 0) {
                 val ratio = imageSize.width.toFloat() / imageSize.height
@@ -302,28 +347,46 @@ private fun ZoomableImage(media: ProbeMedia, vm: ProbeViewModel, current: Boolea
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 private fun VideoPreview(media: ProbeMedia, vm: ProbeViewModel, modifier: Modifier, visible: Boolean) {
+    val url=media.candidate?.url
+    if (url == null) Box(modifier,contentAlignment=Alignment.Center) { Text("当前没有可播放的视频资源") }
+    else VideoPreviewPlayer(media.id,modifier,visible) { previewSource(url,vm) }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+internal fun LocalVideoPreview(uri: Uri, modifier: Modifier, visible: Boolean) {
+    val context=LocalContext.current
+    // 历史视频只打开已校验的本地 content URI，沿用原播放器和操作栏。
+    VideoPreviewPlayer(uri.toString(),modifier,visible) {
+        ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context))
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(0))
+            .createMediaSource(MediaItem.fromUri(uri))
+    }
+}
+
+@androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@Composable
+private fun VideoPreviewPlayer(id: String, modifier: Modifier, visible: Boolean, source: () -> MediaSource) {
     val context=LocalContext.current
     val owner=LocalLifecycleOwner.current
     var active by remember(owner) { mutableStateOf(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) }
-    var position by remember(media.id) { mutableLongStateOf(0L) }
-    var attempt by remember(media.id) { mutableIntStateOf(0) }
-    var failed by remember(media.id,attempt) { mutableStateOf(false) }
+    var position by remember(id) { mutableLongStateOf(0L) }
+    var attempt by remember(id) { mutableIntStateOf(0) }
+    var failed by remember(id,attempt) { mutableStateOf(false) }
     DisposableEffect(owner) {
         val observer=LifecycleEventObserver { _,_ -> active=owner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) }
         owner.lifecycle.addObserver(observer)
         onDispose { owner.lifecycle.removeObserver(observer) }
     }
     Box(modifier,contentAlignment=Alignment.Center) {
-        val url=media.candidate?.url
-        if(url == null) Text("当前没有可播放的视频资源")
-        else if(failed) Column(horizontalAlignment=Alignment.CenterHorizontally) {
+        if(failed) Column(horizontalAlignment=Alignment.CenterHorizontally) {
             Text("视频加载失败",color=MaterialTheme.colorScheme.onBackground)
             Button(onClick={attempt++}) { Text("重新加载") }
-        } else if(active && visible) key(media.id,attempt) {
+        } else if(active && visible) key(id,attempt) {
             // 只有可见的当前视频持有播放器；切后台、关闭和切项均释放连接与解码器。
             val player=remember {
                 ExoPlayer.Builder(context).build().apply {
-                    setMediaSource(previewSource(url, vm));seekTo(position);playWhenReady=false
+                    setMediaSource(source());seekTo(position);playWhenReady=false
                     setAudioAttributes(androidx.media3.common.AudioAttributes.DEFAULT,true)
                     addListener(object:Player.Listener {
                         override fun onPlayerError(error: PlaybackException) { failed=true }
